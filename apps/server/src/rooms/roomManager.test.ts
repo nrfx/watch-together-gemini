@@ -135,6 +135,8 @@ describe('RoomManager empty-room, shutdown, and DB-load pause guarantees', () =>
         corsOrigin: undefined,
         maxParticipantsDefault: 2,
         webDistDir: '/tmp/nonexistent-web-dist',
+        trustProxy: false,
+        stickersDir: `/tmp/wt-stickers-test-${Date.now()}`,
       });
       const r = app.repository.createRoom({
         maxParticipants: 2,
@@ -190,6 +192,158 @@ describe('RoomManager empty-room, shutdown, and DB-load pause guarantees', () =>
     expect(persisted?.state.playing).toBe(false);
     expect(persisted?.state.waitingFor).toEqual([]);
 
+    db.close();
+  });
+});
+
+describe('RoomManager disconnected participant cleanup', () => {
+  it('keeps disconnected participant during grace period, removes it afterwards, and broadcasts update', async () => {
+    const db = openSqliteDatabase(':memory:');
+    runMigrations(db);
+    const repo = new RoomRepository(db);
+    const updates: Array<{ roomId: string; ids: string[] }> = [];
+    const manager = new RoomManager(repo, {
+      disconnectGraceMs: 40,
+      onParticipantsChanged: (roomId, participants) => {
+        updates.push({ roomId, ids: participants.map((p) => p.id) });
+      },
+    });
+    const room = repo.createRoom({
+      maxParticipants: 2,
+      passwordHash: null,
+      initialState: createInitialRoomState(1_000),
+      nowMs: 1_000,
+    });
+
+    manager.joinRoom({
+      roomId: room.id,
+      socketId: 'sock-a',
+      clientId: 'client-aaa1',
+      name: 'Ноут',
+      avatar: '🦊',
+      nowMs: 1_000,
+    });
+    manager.joinRoom({
+      roomId: room.id,
+      socketId: 'sock-b',
+      clientId: 'client-bbb2',
+      name: 'Зритель',
+      avatar: '🐱',
+      nowMs: 1_500,
+    });
+
+    const left = manager.leaveSocket(room.id, 'client-bbb2', 'sock-b', 2_000);
+    expect(left.participants.map((p) => [p.id, p.status])).toEqual([
+      ['client-aaa1', 'in_room'],
+      ['client-bbb2', 'disconnected'],
+    ]);
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(manager.getParticipants(room.id).map((p) => p.id)).toEqual(['client-aaa1']);
+    expect(updates.at(-1)).toEqual({ roomId: room.id, ids: ['client-aaa1'] });
+
+    manager.destroy();
+    db.close();
+  });
+
+  it('cancels grace removal when the same clientId reconnects before expiry', async () => {
+    const db = openSqliteDatabase(':memory:');
+    runMigrations(db);
+    const repo = new RoomRepository(db);
+    const manager = new RoomManager(repo, { disconnectGraceMs: 40 });
+    const room = repo.createRoom({
+      maxParticipants: 2,
+      passwordHash: null,
+      initialState: createInitialRoomState(1_000),
+      nowMs: 1_000,
+    });
+
+    manager.joinRoom({
+      roomId: room.id,
+      socketId: 'sock-b1',
+      clientId: 'client-bbb2',
+      name: 'Айфон',
+      avatar: '🐼',
+      nowMs: 1_000,
+    });
+    manager.leaveSocket(room.id, 'client-bbb2', 'sock-b1', 1_100);
+    manager.joinRoom({
+      roomId: room.id,
+      socketId: 'sock-b2',
+      clientId: 'client-bbb2',
+      name: 'Айфон',
+      avatar: '🐼',
+      nowMs: 1_110,
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(manager.getParticipants(room.id).map((p) => [p.id, p.connected])).toEqual([
+      ['client-bbb2', true],
+    ]);
+
+    manager.destroy();
+    db.close();
+  });
+
+  it('evicts stale disconnected ghosts immediately when a new participant fills maxParticipants', () => {
+    const db = openSqliteDatabase(':memory:');
+    runMigrations(db);
+    const repo = new RoomRepository(db);
+    const manager = new RoomManager(repo, { disconnectGraceMs: 60_000 });
+    const room = repo.createRoom({
+      maxParticipants: 2,
+      passwordHash: null,
+      initialState: createInitialRoomState(1_000),
+      nowMs: 1_000,
+    });
+
+    manager.joinRoom({
+      roomId: room.id,
+      socketId: 'sock-host',
+      clientId: 'client-host1',
+      name: 'Ноут',
+      avatar: '🦊',
+      nowMs: 1_000,
+    });
+    manager.joinRoom({
+      roomId: room.id,
+      socketId: 'sock-g1',
+      clientId: 'client-ghost1',
+      name: 'Зритель',
+      avatar: '🐱',
+      nowMs: 1_100,
+    });
+    manager.leaveSocket(room.id, 'client-ghost1', 'sock-g1', 1_200);
+
+    manager.joinRoom({
+      roomId: room.id,
+      socketId: 'sock-g2',
+      clientId: 'client-ghost2',
+      name: 'Зритель2',
+      avatar: '🐻',
+      nowMs: 1_300,
+    });
+    manager.leaveSocket(room.id, 'client-ghost2', 'sock-g2', 1_400);
+
+    const joined3 = manager.joinRoom({
+      roomId: room.id,
+      socketId: 'sock-real',
+      clientId: 'client-real3',
+      name: 'Айфон',
+      avatar: '🌙',
+      nowMs: 1_500,
+    });
+    expect(joined3.ok).toBe(true);
+    if (joined3.ok) {
+      expect(joined3.participants.map((p) => [p.id, p.connected])).toEqual([
+        ['client-host1', true],
+        ['client-real3', true],
+      ]);
+    }
+
+    manager.destroy();
     db.close();
   });
 });

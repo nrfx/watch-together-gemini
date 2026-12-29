@@ -73,3 +73,40 @@ export type RoomSnapshot = {
   participants: Participant[];
   serverNowMs: number;
 };
+
+export type ChatMessageKind = 'text' | 'sticker' | 'system';
+
+export type ChatMessage = {
+  id: number;
+  roomId: string;
+  clientMsgId: string | null;
+  senderId: string | null;
+  senderName: string;
+  senderAvatar: string;
+  kind: ChatMessageKind;
+  body: string;
+  stickerUrl: string | null;
+  createdAtMs: number;
+};
+
+export const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '🔥'] as const;
+
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
+export type ReactionBurst = {
+  id: string;
+  emoji: ReactionEmoji;
+  senderId: string;
+  senderName: string;
+  senderAvatar: string;
+  createdAtMs: number;
+};
+
+export type CustomSticker = {
+  id: string;
+  url: string;
+  mimeType: 'image/png' | 'image/webp';
+  sizeBytes: number;
+  label: string;
+  createdAtMs: number;
+};

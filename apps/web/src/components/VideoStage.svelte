@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Play, Clock, AlertTriangle, ExternalLink, ShieldAlert, X } from '@lucide/svelte';
   import type { Participant, VideoSourceKind } from '@watch-together/shared';
+  import type { ActiveReaction } from '../lib/chat/chatManager';
+  import ReactionOverlay from '../lib/chat/ReactionOverlay.svelte';
   import type { PlayerError } from '../lib/players/types';
 
   type Props = {
@@ -13,6 +15,7 @@
     autoplayBlocked: boolean;
     playerUnresponsive?: boolean;
     waitingParticipants: Participant[];
+    reactions?: ActiveReaction[];
     error: PlayerError | null;
     onJoinPlayback: () => void;
     onRetryPlay: () => void;
@@ -30,6 +33,7 @@
     autoplayBlocked,
     playerUnresponsive = false,
     waitingParticipants,
+    reactions = [],
     error,
     onJoinPlayback,
     onRetryPlay,
@@ -165,6 +169,8 @@
         <span>{error.message}</span>
       </div>
     {/if}
+
+    <ReactionOverlay {reactions} />
   </div>
 
   {#if hasSource && !isExternal && joinedPlayback && autoplayBlocked && isEmbed}

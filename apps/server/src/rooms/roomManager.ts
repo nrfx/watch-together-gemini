@@ -24,6 +24,8 @@ type ActiveParticipant = {
   watching: boolean;
   waitingReasons: WaitingReasons;
   joinedAtMs: number;
+  disconnectedAtMs: number | null;
+  disconnectTimer: ReturnType<typeof setTimeout> | null;
 };
 
 type ActiveRoom = {
@@ -33,6 +35,13 @@ type ActiveRoom = {
   state: RoomState;
   participants: Map<string, ActiveParticipant>;
 };
+
+export type RoomManagerOptions = {
+  disconnectGraceMs?: number;
+  onParticipantsChanged?: (roomId: string, participants: Participant[]) => void;
+};
+
+const DEFAULT_DISCONNECT_GRACE_MS = 30_000;
 
 function computeStatus(p: ActiveParticipant): ParticipantStatus {
   if (!p.connected) return 'disconnected';
@@ -65,8 +74,61 @@ function isWaiting(p: ActiveParticipant): boolean {
 
 export class RoomManager {
   readonly #rooms = new Map<string, ActiveRoom>();
+  readonly #disconnectGraceMs: number;
+  #onParticipantsChanged?: (roomId: string, participants: Participant[]) => void;
 
-  constructor(private readonly repository: RoomRepository) {}
+  constructor(
+    private readonly repository: RoomRepository,
+    options: RoomManagerOptions = {},
+  ) {
+    this.#disconnectGraceMs = options.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
+    this.#onParticipantsChanged = options.onParticipantsChanged;
+  }
+
+  setOnParticipantsChanged(
+    cb: (roomId: string, participants: Participant[]) => void,
+  ): void {
+    this.#onParticipantsChanged = cb;
+  }
+
+  #clearDisconnectTimer(p: ActiveParticipant): void {
+    if (p.disconnectTimer !== null) {
+      clearTimeout(p.disconnectTimer);
+      p.disconnectTimer = null;
+    }
+  }
+
+  #pruneDisconnectedGhosts(room: ActiveRoom): void {
+    if (this.#countConnected(room) >= room.maxParticipants) {
+      for (const [id, p] of room.participants) {
+        if (!p.connected) {
+          this.#clearDisconnectTimer(p);
+          room.participants.delete(id);
+        }
+      }
+      return;
+    }
+
+    while (room.participants.size > room.maxParticipants) {
+      let oldestId: string | null = null;
+      let oldestTs = Infinity;
+      for (const [id, p] of room.participants) {
+        if (!p.connected) {
+          const ts = p.disconnectedAtMs ?? p.joinedAtMs;
+          if (ts < oldestTs) {
+            oldestTs = ts;
+            oldestId = id;
+          }
+        }
+      }
+      if (!oldestId) break;
+      const victim = room.participants.get(oldestId);
+      if (victim) {
+        this.#clearDisconnectTimer(victim);
+      }
+      room.participants.delete(oldestId);
+    }
+  }
 
   #pauseRoomState(
     room: ActiveRoom,
@@ -184,9 +246,11 @@ export class RoomManager {
 
     const nowMs = params.nowMs ?? Date.now();
     if (existing) {
+      this.#clearDisconnectTimer(existing);
       existing.name = params.name;
       existing.avatar = params.avatar;
       existing.connected = true;
+      existing.disconnectedAtMs = null;
       existing.socketIds.add(params.socketId);
     } else {
       room.participants.set(params.clientId, {
@@ -198,8 +262,12 @@ export class RoomManager {
         watching: false,
         waitingReasons: { buffering: false, ad: false, manual: false },
         joinedAtMs: nowMs,
+        disconnectedAtMs: null,
+        disconnectTimer: null,
       });
     }
+
+    this.#pruneDisconnectedGhosts(room);
 
     return {
       ok: true,
@@ -237,8 +305,20 @@ export class RoomManager {
     let stateChanged = false;
     if (participant.socketIds.size === 0) {
       participant.connected = false;
+      participant.disconnectedAtMs = nowMs;
       participant.watching = false;
       participant.waitingReasons = { buffering: false, ad: false, manual: false };
+      this.#clearDisconnectTimer(participant);
+      participant.disconnectTimer = setTimeout(() => {
+        const activeRoom = this.#rooms.get(roomId);
+        if (!activeRoom) return;
+        const current = activeRoom.participants.get(clientId);
+        if (!current || current.connected || current.socketIds.size > 0) return;
+        current.disconnectTimer = null;
+        activeRoom.participants.delete(clientId);
+        this.#onParticipantsChanged?.(roomId, this.getParticipants(roomId));
+      }, this.#disconnectGraceMs);
+
       if (this.#countConnected(room) === 0) {
         // Freeze current position (respecting any active waitingFor) before clearing flags.
         stateChanged = this.#pauseRoomState(room, nowMs, true);
@@ -258,10 +338,26 @@ export class RoomManager {
   pauseAllRooms(nowMs: number = Date.now()): void {
     for (const room of this.#rooms.values()) {
       for (const p of room.participants.values()) {
+        this.#clearDisconnectTimer(p);
         p.waitingReasons = { buffering: false, ad: false, manual: false };
       }
       this.#pauseRoomState(room, nowMs, true);
     }
+  }
+
+  destroy(): void {
+    for (const room of this.#rooms.values()) {
+      for (const p of room.participants.values()) {
+        this.#clearDisconnectTimer(p);
+      }
+    }
+  }
+
+  getParticipant(roomId: string, clientId: string): Participant | null {
+    const room = this.#rooms.get(roomId);
+    if (!room) return null;
+    const p = room.participants.get(clientId);
+    return p ? toPublicParticipant(p) : null;
   }
 
   getParticipants(roomId: string): Participant[] {

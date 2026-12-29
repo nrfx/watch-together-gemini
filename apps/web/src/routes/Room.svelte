@@ -6,6 +6,7 @@
     Hand,
     Home,
     Lock,
+    MessageSquare,
     Pause,
     Play,
     RotateCcw,
@@ -16,11 +17,20 @@
   } from '@lucide/svelte';
   import {
     parseVideoUrl,
+    type CustomSticker,
     type Participant,
     type ParticipantStatus,
+    type ReactionEmoji,
     type RoomState,
   } from '@watch-together/shared';
-  import { fetchRoomMeta, verifyRoomPassword } from '../lib/api';
+  import {
+    fetchRoomMeta,
+    fetchRoomStickers,
+    uploadRoomSticker,
+    verifyRoomPassword,
+  } from '../lib/api';
+  import { ChatManager, type ChatSnapshot } from '../lib/chat/chatManager';
+  import ChatPanel from '../lib/chat/ChatPanel.svelte';
   import { createLazyPlayerAdapter } from '../lib/players/createPlayerAdapter';
   import type { PlayerAdapter, PlayerError } from '../lib/players/types';
   import { loadProfile } from '../lib/profile';
@@ -70,10 +80,24 @@
   let driftSec = $state(0);
   let minRttMs = $state(0);
 
+  let chatOpen = $state(true);
+  let chatState = $state<ChatSnapshot>({
+    messages: [],
+    hasMore: false,
+    loadingHistory: false,
+    typingUsers: [],
+    reactions: [],
+    unreadCount: 0,
+  });
+  let customStickers = $state<CustomSticker[]>([]);
+  let uploadingSticker = $state(false);
+  let stickerUploadError = $state('');
+
   let socket: RoomSocket | null = null;
   let clockSync: ClockSync | null = null;
   let adapter: PlayerAdapter | null = null;
   let controller: SyncController | null = null;
+  let chatManager: ChatManager | null = null;
   let clockSynced = $state(false);
   let initialClockSyncPromise: Promise<{ offsetMs: number; minRttMs: number }> | null = null;
 
@@ -119,6 +143,8 @@
   }
 
   function teardownRealtime(): void {
+    chatManager?.destroy();
+    chatManager = null;
     controller?.destroy();
     controller = null;
     adapter?.destroy();
@@ -203,6 +229,42 @@
     return true;
   }
 
+  async function loadCustomStickers(pwd?: string): Promise<void> {
+    const res = await fetchRoomStickers(roomId, pwd ?? activePassword);
+    if (res.ok) {
+      customStickers = res.stickers;
+    }
+  }
+
+  function ensureChatManager(): ChatManager | null {
+    if (!socket) return null;
+    if (chatManager) return chatManager;
+    chatManager = new ChatManager({
+      selfId: profile.clientId,
+      selfName: profile.name,
+      selfAvatar: profile.avatar,
+      transport: {
+        sendChat: (payload, ack) => {
+          socket?.emit('chat:send', payload, ack);
+        },
+        fetchHistory: (payload, ack) => {
+          socket?.emit('chat:history', payload, ack);
+        },
+        sendTyping: (typing) => {
+          socket?.emit('chat:typing', { typing });
+        },
+        sendReaction: (emoji, ack) => {
+          socket?.emit('reaction:send', { emoji }, ack);
+        },
+      },
+      onChange: (snap) => {
+        chatState = snap;
+      },
+    });
+    chatManager.setPanelOpen(chatOpen);
+    return chatManager;
+  }
+
   function joinSocketRoom(pwd?: string): void {
     if (!socket) return;
     socket.emit(
@@ -232,6 +294,10 @@
         roomState = ack.snapshot.state;
         participants = ack.snapshot.participants;
         sourceInput = ack.snapshot.state.source?.url ?? '';
+
+        const chat = ensureChatManager();
+        chat?.loadInitialHistory();
+        void loadCustomStickers(pwd ?? activePassword);
 
         const currentClockSync = clockSync;
         const syncStartPerf = diagnostics ? performance.now() : 0;
@@ -364,6 +430,18 @@
       diagnostics?.recordSocketError(err.code, err.message);
       fatalError = err.message;
     });
+
+    socket.on('chat:message', (payload) => {
+      ensureChatManager()?.handleIncomingMessage(payload.message);
+    });
+
+    socket.on('chat:typing', (payload) => {
+      ensureChatManager()?.handleTypingEvent(payload);
+    });
+
+    socket.on('reaction:burst', (payload) => {
+      ensureChatManager()?.handleReactionBurst(payload);
+    });
   }
 
   async function initRoom(): Promise<void> {
@@ -481,6 +559,35 @@
     socket?.emit('sync:continueWithoutWaiting');
   }
 
+  function setChatOpen(open: boolean): void {
+    chatOpen = open;
+    ensureChatManager()?.setPanelOpen(open);
+  }
+
+  function handleSendChatText(text: string): boolean {
+    return ensureChatManager()?.sendText(text) ?? false;
+  }
+
+  function handleSendChatSticker(url: string, label: string): boolean {
+    return ensureChatManager()?.sendSticker(url, label) ?? false;
+  }
+
+  function handleSendReaction(emoji: ReactionEmoji): void {
+    ensureChatManager()?.sendReaction(emoji);
+  }
+
+  async function handleUploadSticker(file: File): Promise<void> {
+    stickerUploadError = '';
+    uploadingSticker = true;
+    const res = await uploadRoomSticker(roomId, file, activePassword);
+    uploadingSticker = false;
+    if (!res.ok) {
+      stickerUploadError = res.error;
+      return;
+    }
+    customStickers = [res.sticker, ...customStickers.filter((s) => s.id !== res.sticker.id)];
+  }
+
   async function handleCopyLink(): Promise<void> {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -528,7 +635,7 @@
   });
 </script>
 
-<div class="mx-auto flex min-h-dvh w-full max-w-5xl flex-col gap-4 px-3 py-4 sm:px-6">
+<div class="mx-auto flex min-h-dvh w-full max-w-7xl flex-col gap-4 px-3 py-4 sm:px-6">
   <header class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3">
     <div class="flex items-center gap-2">
       <button
@@ -629,123 +736,169 @@
       </button>
     </form>
   {:else}
-    <form
-      onsubmit={(e) => {
-        e.preventDefault();
-        handleLoadSource(sourceInput);
-      }}
-      class="flex flex-col gap-2 sm:flex-row"
-    >
-      <input
-        type="text"
-        bind:value={sourceInput}
-        placeholder="YouTube, VK Видео, Rutube, .mp4/.m3u8 или код <iframe>"
-        data-testid="source-url-input"
-        class="min-h-11 flex-1 rounded-xl border border-border bg-surface px-3 text-ink outline-none focus:border-accent"
-      />
-      <div class="flex gap-2">
-        <button
-          type="submit"
-          data-testid="load-source-btn"
-          class="min-h-11 flex-1 rounded-xl bg-accent px-4 font-medium text-bg transition-colors hover:bg-accent-hover sm:flex-none"
-        >
-          Загрузить
-        </button>
-        <button
-          type="button"
-          onclick={() => {
-            sourceInput = '/test-video.mp4';
-            handleLoadSource('/test-video.mp4');
+    <div class="flex flex-col gap-4 lg:flex-row lg:items-start">
+      <div class="flex min-w-0 flex-1 flex-col gap-4">
+        <form
+          onsubmit={(e) => {
+            e.preventDefault();
+            handleLoadSource(sourceInput);
           }}
-          data-testid="load-test-video-btn"
-          class="min-h-11 flex-1 rounded-xl border border-border bg-surface-2 px-4 text-sm font-medium text-ink transition-colors hover:border-accent sm:flex-none"
+          class="flex flex-col gap-2 sm:flex-row"
         >
-          Тестовое видео
-        </button>
+          <input
+            type="text"
+            bind:value={sourceInput}
+            placeholder="YouTube, VK Видео, Rutube, .mp4/.m3u8 или код <iframe>"
+            data-testid="source-url-input"
+            class="min-h-11 flex-1 rounded-xl border border-border bg-surface px-3 text-ink outline-none focus:border-accent"
+          />
+          <div class="flex gap-2">
+            <button
+              type="submit"
+              data-testid="load-source-btn"
+              class="min-h-11 flex-1 rounded-xl bg-accent px-4 font-medium text-bg transition-colors hover:bg-accent-hover sm:flex-none"
+            >
+              Загрузить
+            </button>
+            <button
+              type="button"
+              onclick={() => {
+                sourceInput = '/test-video.mp4';
+                handleLoadSource('/test-video.mp4');
+              }}
+              data-testid="load-test-video-btn"
+              class="min-h-11 flex-1 rounded-xl border border-border bg-surface-2 px-4 text-sm font-medium text-ink transition-colors hover:border-accent sm:flex-none"
+            >
+              Тестовое видео
+            </button>
+          </div>
+        </form>
+
+        {#if sourceError}
+          <p role="alert" class="text-sm text-danger">{sourceError}</p>
+        {/if}
+
+        <VideoStage
+          bind:videoEl
+          bind:embedEl
+          sourceKind={roomState?.source?.kind ?? null}
+          sourceUrl={roomState?.source?.url ?? null}
+          hasSource={roomState?.source !== null && roomState?.source !== undefined}
+          {joinedPlayback}
+          {autoplayBlocked}
+          playerUnresponsive={playerUnresponsive && !adblockHintDismissed}
+          {waitingParticipants}
+          reactions={chatState.reactions}
+          error={playerError}
+          onJoinPlayback={handleJoinPlayback}
+          onRetryPlay={handleRetryPlay}
+          onContinueWithoutWaiting={handleContinueWithoutWaiting}
+          onDismissUnresponsiveHint={() => {
+            adblockHintDismissed = true;
+          }}
+        />
+
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onclick={handleTogglePlay}
+              disabled={!roomState?.source || !joinedPlayback}
+              data-testid="toggle-play-btn"
+              class="flex min-h-11 items-center gap-2 rounded-xl bg-accent px-4 font-medium text-bg transition-colors hover:bg-accent-hover disabled:opacity-40"
+            >
+              {#if roomState?.playing}
+                <Pause size={18} />
+                Пауза
+              {:else}
+                <Play size={18} />
+                Воспроизвести
+              {/if}
+            </button>
+            <button
+              type="button"
+              onclick={() => handleSeekBy(-10)}
+              disabled={!roomState?.source || !joinedPlayback}
+              data-testid="seek-back-btn"
+              class="flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 text-sm font-medium text-ink hover:border-accent disabled:opacity-40"
+            >
+              <RotateCcw size={16} />
+              −10 с
+            </button>
+            <button
+              type="button"
+              onclick={() => handleSeekBy(10)}
+              disabled={!roomState?.source || !joinedPlayback}
+              data-testid="seek-forward-btn"
+              class="flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 text-sm font-medium text-ink hover:border-accent disabled:opacity-40"
+            >
+              <RotateCw size={16} />
+              +10 с
+            </button>
+            <button
+              type="button"
+              onclick={handleToggleHold}
+              disabled={!roomState?.source}
+              data-testid="hold-btn"
+              class="flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition-colors disabled:opacity-40 {holding
+                ? 'border-accent bg-accent/20 text-accent'
+                : 'border-border bg-surface-2 text-ink hover:border-accent'}"
+            >
+              <Hand size={16} />
+              {holding ? 'Снять ожидание' : 'Подожди меня'}
+            </button>
+            {#if !chatOpen}
+              <button
+                type="button"
+                onclick={() => setChatOpen(true)}
+                data-testid="chat-expand-btn"
+                class="hidden min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 text-sm font-medium text-ink transition-colors hover:border-accent lg:flex"
+              >
+                <MessageSquare size={16} />
+                Чат
+                {#if chatState.unreadCount > 0}
+                  <span
+                    data-testid="chat-unread-badge"
+                    class="rounded-full bg-accent px-1.5 py-0.5 text-[11px] leading-none font-semibold text-bg tabular-nums"
+                  >
+                    {chatState.unreadCount}
+                  </span>
+                {/if}
+              </button>
+            {/if}
+          </div>
+
+          <div
+            class="flex items-center gap-3 text-xs text-muted tabular-nums"
+            data-testid="sync-debug"
+          >
+            <span>seq: {roomState?.seq ?? 0}</span>
+            <span>расхождение: {driftSec.toFixed(2)} с</span>
+            <span>RTT: {Math.round(minRttMs)} мс</span>
+          </div>
+        </div>
       </div>
-    </form>
 
-    {#if sourceError}
-      <p role="alert" class="text-sm text-danger">{sourceError}</p>
-    {/if}
-
-    <VideoStage
-      bind:videoEl
-      bind:embedEl
-      sourceKind={roomState?.source?.kind ?? null}
-      sourceUrl={roomState?.source?.url ?? null}
-      hasSource={roomState?.source !== null && roomState?.source !== undefined}
-      {joinedPlayback}
-      {autoplayBlocked}
-      playerUnresponsive={playerUnresponsive && !adblockHintDismissed}
-      {waitingParticipants}
-      error={playerError}
-      onJoinPlayback={handleJoinPlayback}
-      onRetryPlay={handleRetryPlay}
-      onContinueWithoutWaiting={handleContinueWithoutWaiting}
-      onDismissUnresponsiveHint={() => {
-        adblockHintDismissed = true;
-      }}
-    />
-
-    <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3">
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onclick={handleTogglePlay}
-          disabled={!roomState?.source || !joinedPlayback}
-          data-testid="toggle-play-btn"
-          class="flex min-h-11 items-center gap-2 rounded-xl bg-accent px-4 font-medium text-bg transition-colors hover:bg-accent-hover disabled:opacity-40"
-        >
-          {#if roomState?.playing}
-            <Pause size={18} />
-            Пауза
-          {:else}
-            <Play size={18} />
-            Воспроизвести
-          {/if}
-        </button>
-        <button
-          type="button"
-          onclick={() => handleSeekBy(-10)}
-          disabled={!roomState?.source || !joinedPlayback}
-          data-testid="seek-back-btn"
-          class="flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 text-sm font-medium text-ink hover:border-accent disabled:opacity-40"
-        >
-          <RotateCcw size={16} />
-          −10 с
-        </button>
-        <button
-          type="button"
-          onclick={() => handleSeekBy(10)}
-          disabled={!roomState?.source || !joinedPlayback}
-          data-testid="seek-forward-btn"
-          class="flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 text-sm font-medium text-ink hover:border-accent disabled:opacity-40"
-        >
-          <RotateCw size={16} />
-          +10 с
-        </button>
-        <button
-          type="button"
-          onclick={handleToggleHold}
-          disabled={!roomState?.source}
-          data-testid="hold-btn"
-          class="flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition-colors disabled:opacity-40 {holding
-            ? 'border-accent bg-accent/20 text-accent'
-            : 'border-border bg-surface-2 text-ink hover:border-accent'}"
-        >
-          <Hand size={16} />
-          {holding ? 'Снять ожидание' : 'Подожди меня'}
-        </button>
-      </div>
-
-      <div
-        class="flex items-center gap-3 text-xs text-muted tabular-nums"
-        data-testid="sync-debug"
-      >
-        <span>seq: {roomState?.seq ?? 0}</span>
-        <span>расхождение: {driftSec.toFixed(2)} с</span>
-        <span>RTT: {Math.round(minRttMs)} мс</span>
+      <div class={chatOpen ? 'w-full lg:w-[340px] lg:shrink-0' : 'w-full lg:hidden'}>
+        <ChatPanel
+          messages={chatState.messages}
+          selfId={profile.clientId}
+          hasMore={chatState.hasMore}
+          loadingHistory={chatState.loadingHistory}
+          typingUsers={chatState.typingUsers}
+          {customStickers}
+          {uploadingSticker}
+          {stickerUploadError}
+          onSendText={handleSendChatText}
+          onSendSticker={handleSendChatSticker}
+          onRetryMessage={(id) => chatManager?.retryMessage(id)}
+          onLoadOlder={() => chatManager?.loadOlderHistory()}
+          onInputTyping={(value) => chatManager?.notifyInputChanged(value)}
+          onSendReaction={handleSendReaction}
+          onUploadSticker={handleUploadSticker}
+          onRefreshCustomStickers={() => void loadCustomStickers()}
+          onCollapseDesktop={() => setChatOpen(false)}
+        />
       </div>
     </div>
   {/if}

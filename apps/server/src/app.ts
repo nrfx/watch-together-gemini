@@ -3,6 +3,7 @@ import path from 'node:path';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
+import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import { Server } from 'socket.io';
@@ -16,6 +17,9 @@ import { runMigrations } from './db/migrations.js';
 import { RoomRepository } from './rooms/roomRepository.js';
 import { RoomManager } from './rooms/roomManager.js';
 import { registerRoomRoutes } from './rooms/roomRoutes.js';
+import { ChatRepository } from './chat/chatRepository.js';
+import { registerStickerRoutes } from './chat/stickerRoutes.js';
+import { MAX_STICKER_BYTES } from './security/fileValidation.js';
 import { registerSocketHandlers } from './sync/socketHandlers.js';
 
 export async function buildApp(config: ServerConfig) {
@@ -39,12 +43,25 @@ export async function buildApp(config: ServerConfig) {
     timeWindow: '1 minute',
   });
 
+  await fastify.register(multipart, {
+    limits: {
+      fileSize: MAX_STICKER_BYTES,
+      files: 1,
+    },
+  });
+
   const db = openSqliteDatabase(config.sqlitePath);
   runMigrations(db);
   const repository = new RoomRepository(db);
   const manager = new RoomManager(repository);
+  const chatRepo = new ChatRepository(db);
 
   await registerRoomRoutes(fastify, { repository, manager });
+  await registerStickerRoutes(fastify, {
+    manager,
+    chatRepo,
+    stickersDir: config.stickersDir,
+  });
 
   const io = new Server<
     ClientToServerEvents,
@@ -58,7 +75,7 @@ export async function buildApp(config: ServerConfig) {
     },
   });
 
-  registerSocketHandlers(io, manager);
+  registerSocketHandlers(io, manager, chatRepo);
 
   const webDistExists = fs.existsSync(path.join(config.webDistDir, 'index.html'));
   if (webDistExists) {
@@ -82,6 +99,7 @@ export async function buildApp(config: ServerConfig) {
 
   fastify.addHook('onClose', async () => {
     manager.pauseAllRooms();
+    manager.destroy();
     io.close();
     db.close();
   });

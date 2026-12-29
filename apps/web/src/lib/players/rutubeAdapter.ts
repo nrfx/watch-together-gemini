@@ -124,6 +124,9 @@ export class RutubePlayerAdapter implements PlayerAdapter {
   #suppressGuardPause = false;
   #inAd = false;
   #buffering = false;
+  #playerSeeking = false;
+  #forwardTickStreak = 0;
+  #forwardTickStartSec: number | null = null;
   #currentTime = 0;
   #duration = 0;
   #volume = 1;
@@ -177,9 +180,26 @@ export class RutubePlayerAdapter implements PlayerAdapter {
     }
   }
 
+  #resetForwardTickTracker(): void {
+    this.#forwardTickStreak = 0;
+    this.#forwardTickStartSec = null;
+  }
+
   #setBuffering(next: boolean): void {
     if (this.#buffering === next) return;
     this.#buffering = next;
+    if (next) {
+      if (this.#pendingPlay) {
+        this.#clearPendingPlayTimer(this.#pendingPlay);
+      }
+    } else if (
+      this.#pendingPlay &&
+      !this.#inAd &&
+      !this.#playerSeeking &&
+      this.#pendingPlay.timer === null
+    ) {
+      this.#startPendingPlayTimer(this.#pendingPlay);
+    }
     this.#emit('buffering', next);
   }
 
@@ -210,7 +230,7 @@ export class RutubePlayerAdapter implements PlayerAdapter {
 
   #startPendingPlayTimer(pending: PendingPlay): void {
     this.#clearPendingPlayTimer(pending);
-    if (this.#inAd) return;
+    if (this.#inAd || this.#buffering || this.#playerSeeking) return;
     pending.timer = setTimeout(() => {
       if (!this.#pendingPlay || this.#pendingPlay.promise !== pending.promise) return;
       this.#pendingPlay = null;
@@ -258,7 +278,7 @@ export class RutubePlayerAdapter implements PlayerAdapter {
         if (Date.now() - this.#lastTimeUpdateMs > this.#stallThresholdMs) {
           this.#setBuffering(true);
         }
-      } else if (this.#buffering) {
+      } else if (this.#buffering && (!this.#pendingPlay || this.#inAd)) {
         this.#setBuffering(false);
       }
     }, this.#watchdogIntervalMs);
@@ -315,6 +335,8 @@ export class RutubePlayerAdapter implements PlayerAdapter {
     this.#suppressGuardPause = false;
     this.#inAd = false;
     this.#buffering = false;
+    this.#playerSeeking = false;
+    this.#resetForwardTickTracker();
     this.#currentTime = 0;
     this.#duration = 0;
     this.#volume = 1;
@@ -359,10 +381,13 @@ export class RutubePlayerAdapter implements PlayerAdapter {
             return;
           }
           const wasPlaying = this.#state === 'playing';
+          this.#playerSeeking = false;
+          this.#resetForwardTickTracker();
           this.#state = 'playing';
           this.#intendedPlaying = true;
           this.#suppressGuardPause = false;
           this.#lastTimeUpdateMs = Date.now();
+          this.#setBuffering(false);
           this.#resolvePendingPlay();
           if (!wasPlaying) {
             this.#emit('play');
@@ -370,13 +395,39 @@ export class RutubePlayerAdapter implements PlayerAdapter {
           return;
         }
 
+        if (rawState === 'buffering') {
+          if (!this.#inAd) {
+            this.#setBuffering(true);
+          }
+          return;
+        }
+
         if (rawState === 'seeking') {
-          // Live Rutube emits "seeking" while scrubbing/seeking; leave playback status unchanged.
+          this.#playerSeeking = true;
+          this.#resetForwardTickTracker();
+          if (this.#pendingPlay) {
+            this.#clearPendingPlayTimer(this.#pendingPlay);
+          }
+          return;
+        }
+
+        if (rawState === 'seeked') {
+          this.#playerSeeking = false;
+          if (
+            this.#pendingPlay &&
+            !this.#inAd &&
+            !this.#buffering &&
+            this.#pendingPlay.timer === null
+          ) {
+            this.#startPendingPlayTimer(this.#pendingPlay);
+          }
           return;
         }
 
         if (rawState === 'paused' || rawState === 'pause' || rawState === 'stopped') {
           const nextState: PlaybackStatus = rawState === 'stopped' ? 'stopped' : 'paused';
+          this.#playerSeeking = false;
+          this.#resetForwardTickTracker();
           this.#setBuffering(false);
           if (this.#inAd) {
             return;
@@ -388,6 +439,9 @@ export class RutubePlayerAdapter implements PlayerAdapter {
           }
           if (this.#pendingPlay) {
             this.#state = nextState;
+            if (!this.#inAd && !this.#buffering && this.#pendingPlay.timer === null) {
+              this.#startPendingPlayTimer(this.#pendingPlay);
+            }
             return;
           }
           this.#intendedPlaying = false;
@@ -426,6 +480,16 @@ export class RutubePlayerAdapter implements PlayerAdapter {
         if (this.#pendingSeekTarget !== null) {
           if (Math.abs(this.#currentTime - this.#pendingSeekTarget) <= SEEK_TOLERANCE_SEC) {
             this.#pendingSeekTarget = null;
+            this.#playerSeeking = false;
+            this.#resetForwardTickTracker();
+            if (
+              this.#pendingPlay &&
+              !this.#inAd &&
+              !this.#buffering &&
+              this.#pendingPlay.timer === null
+            ) {
+              this.#startPendingPlayTimer(this.#pendingPlay);
+            }
             this.#emit('seek', this.#currentTime);
             return;
           }
@@ -433,6 +497,8 @@ export class RutubePlayerAdapter implements PlayerAdapter {
             // User manually scrubbed elsewhere before the pending programmatic seek finished.
             this.#pendingSeekTarget = null;
             this.#suppressGuardPause = false;
+            this.#playerSeeking = false;
+            this.#resetForwardTickTracker();
             this.#emit('seek', this.#currentTime);
             return;
           }
@@ -440,7 +506,35 @@ export class RutubePlayerAdapter implements PlayerAdapter {
         }
 
         if (hadTimeUpdate && Math.abs(this.#currentTime - expected) > SEEK_TOLERANCE_SEC) {
+          this.#resetForwardTickTracker();
           this.#emit('seek', this.#currentTime);
+          return;
+        }
+
+        if (hadTimeUpdate && this.#state !== 'playing') {
+          const step = this.#currentTime - prevTime;
+          if (step > 0.05 && step <= SEEK_TOLERANCE_SEC) {
+            if (this.#forwardTickStartSec === null) {
+              this.#forwardTickStartSec = prevTime;
+              this.#forwardTickStreak = 1;
+            } else {
+              this.#forwardTickStreak += 1;
+            }
+            if (
+              this.#forwardTickStreak >= 2 &&
+              this.#currentTime - this.#forwardTickStartSec >= 0.4
+            ) {
+              this.#resetForwardTickTracker();
+              this.#playerSeeking = false;
+              this.#state = 'playing';
+              this.#intendedPlaying = true;
+              this.#suppressGuardPause = false;
+              this.#resolvePendingPlay();
+              this.#emit('play');
+            }
+          } else {
+            this.#resetForwardTickTracker();
+          }
         }
         return;
       }
@@ -495,6 +589,8 @@ export class RutubePlayerAdapter implements PlayerAdapter {
       }
 
       case 'player:playComplete': {
+        this.#playerSeeking = false;
+        this.#resetForwardTickTracker();
         this.#setBuffering(false);
         this.#setInAd(false);
         this.#state = 'ended';

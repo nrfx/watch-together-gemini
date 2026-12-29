@@ -947,4 +947,90 @@ describe('RutubePlayerAdapter', () => {
 
     adapter.destroy();
   });
+
+  it('defers the 3.5s autoplay timeout during seeking and buffering after a far seek', async () => {
+    const adapter = new RutubePlayerAdapter(container as unknown as HTMLElement);
+    const buffering: boolean[] = [];
+    adapter.on('buffering', (b) => buffering.push(b));
+
+    const iframe = await loadAndReady(adapter);
+    emitFromIframe(iframe, 'player:durationChange', { duration: 1_200 });
+
+    adapter.seek(486);
+    const playPromise = adapter.play();
+    let rejected = false;
+    void playPromise.catch(() => {
+      rejected = true;
+    });
+
+    emitFromIframe(iframe, 'player:changeState', { state: 'seeking' });
+    emitFromIframe(iframe, 'player:changeState', { state: 'buffering' });
+    expect(buffering).toEqual([true]);
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(rejected).toBe(false);
+
+    emitFromIframe(iframe, 'player:changeState', { state: 'playing' });
+    await expect(playPromise).resolves.toBeUndefined();
+    expect(buffering).toEqual([true, false]);
+
+    adapter.destroy();
+  });
+
+  it('still rejects play() with NotAllowedError 3.5s after buffering ends in paused state', async () => {
+    const adapter = new RutubePlayerAdapter(container as unknown as HTMLElement);
+    const iframe = await loadAndReady(adapter);
+
+    const playPromise = adapter.play();
+    let rejected = false;
+    const rejectCheck = expect(playPromise).rejects.toMatchObject({ name: 'NotAllowedError' });
+    void playPromise.catch(() => {
+      rejected = true;
+    });
+
+    emitFromIframe(iframe, 'player:changeState', { state: 'buffering' });
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(rejected).toBe(false);
+
+    emitFromIframe(iframe, 'player:changeState', { state: 'paused' });
+    await vi.advanceTimersByTimeAsync(3_499);
+    expect(rejected).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejectCheck;
+
+    adapter.destroy();
+  });
+
+  it('recovers playing state and resolves pending play() on consecutive smooth forward currentTime ticks', async () => {
+    const adapter = new RutubePlayerAdapter(container as unknown as HTMLElement);
+    const plays: number[] = [];
+    adapter.on('play', () => plays.push(1));
+
+    const iframe = await loadAndReady(adapter);
+    emitFromIframe(iframe, 'player:durationChange', { duration: 1_200 });
+    emitFromIframe(iframe, 'player:changeState', { state: 'playing' });
+    emitFromIframe(iframe, 'player:currentTime', { time: 486.7 });
+    emitFromIframe(iframe, 'player:changeState', { state: 'paused' });
+
+    const playCountBefore = plays.length;
+    const playPromise = adapter.play();
+    let rejected = false;
+    void playPromise.catch(() => {
+      rejected = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(300);
+    emitFromIframe(iframe, 'player:currentTime', { time: 487.0 });
+    await vi.advanceTimersByTimeAsync(300);
+    emitFromIframe(iframe, 'player:currentTime', { time: 487.3 });
+
+    await expect(playPromise).resolves.toBeUndefined();
+    expect(adapter.getPlaybackState().paused).toBe(false);
+    expect(plays.length).toBeGreaterThan(playCountBefore);
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(rejected).toBe(false);
+
+    adapter.destroy();
+  });
 });

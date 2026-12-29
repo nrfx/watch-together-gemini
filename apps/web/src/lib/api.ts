@@ -1,4 +1,4 @@
-import type { RoomMeta } from '@watch-together/shared';
+import type { CustomSticker, RoomMeta } from '@watch-together/shared';
 
 export type CreatedRoom = {
   roomId: string;
@@ -87,5 +87,54 @@ export async function verifyRoomPassword(
     return { ok: true };
   } catch {
     return { ok: false, error: 'Ошибка соединения с сервером.' };
+  }
+}
+
+export async function fetchRoomStickers(
+  roomId: string,
+  password?: string,
+): Promise<{ ok: true; stickers: CustomSticker[] } | { ok: false; error: string }> {
+  try {
+    const headers: Record<string, string> = {};
+    if (password) {
+      headers['x-room-password'] = password;
+    }
+    const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/stickers`, {
+      headers,
+    });
+    const body = (await res.json()) as { ok?: boolean; stickers?: CustomSticker[]; error?: string };
+    if (!res.ok || !body.ok || !Array.isArray(body.stickers)) {
+      return { ok: false, error: body.error ?? 'Не удалось загрузить стикеры.' };
+    }
+    return { ok: true, stickers: body.stickers };
+  } catch {
+    return { ok: false, error: 'Ошибка соединения при загрузке стикеров.' };
+  }
+}
+
+export async function uploadRoomSticker(
+  roomId: string,
+  file: File,
+  password?: string,
+): Promise<{ ok: true; sticker: CustomSticker } | { ok: false; error: string }> {
+  try {
+    const headers: Record<string, string> = {};
+    if (password) {
+      headers['x-room-password'] = password;
+    }
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/stickers`, {
+      method: 'POST',
+      headers,
+      body: formData,
+    });
+    const body = (await res.json()) as { ok?: boolean; sticker?: CustomSticker; error?: string };
+    if (!res.ok || !body.ok || !body.sticker) {
+      return { ok: false, error: body.error ?? 'Не удалось загрузить стикер.' };
+    }
+    return { ok: true, sticker: body.sticker };
+  } catch {
+    return { ok: false, error: 'Ошибка соединения при загрузке стикера.' };
   }
 }

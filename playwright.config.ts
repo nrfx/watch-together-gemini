@@ -21,7 +21,7 @@ export default defineConfig({
   },
   webServer: {
     command:
-      'rm -f /tmp/wt-e2e.sqlite /tmp/wt-e2e.sqlite-shm /tmp/wt-e2e.sqlite-wal && SQLITE_PATH=/tmp/wt-e2e.sqlite HOST=127.0.0.1 PORT=3100 node apps/server/dist/index.js',
+      'rm -rf /tmp/wt-e2e.sqlite /tmp/wt-e2e.sqlite-shm /tmp/wt-e2e.sqlite-wal /tmp/wt-e2e-stickers && SQLITE_PATH=/tmp/wt-e2e.sqlite STICKERS_DIR=/tmp/wt-e2e-stickers HOST=127.0.0.1 PORT=3100 node apps/server/dist/index.js',
     url: 'http://127.0.0.1:3100/api/health',
     reuseExistingServer: false,
     timeout: 15_000,

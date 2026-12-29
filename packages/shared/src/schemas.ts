@@ -1,6 +1,10 @@
 import { z } from 'zod';
+import { REACTION_EMOJIS } from './types.js';
 
 const SAFE_RELATIVE_MEDIA_PATH = /^\/[A-Za-z0-9._\-/]+\.(mp4|webm|m3u8)(\?[A-Za-z0-9=&._%-]*)?$/i;
+
+export const SAFE_LOCAL_STICKER_PATH =
+  /^\/(stickers\/[a-z0-9_]+\.webp|api\/stickers\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|webp))$/i;
 
 function isSafeHttpOrRelativeUrl(value: string): boolean {
   if (SAFE_RELATIVE_MEDIA_PATH.test(value) && !value.includes('..')) {
@@ -155,4 +159,47 @@ export const syncHoldSchema = z.object({
 
 export const participantWatchingSchema = z.object({
   watching: z.boolean(),
+});
+
+const clientMsgIdSchema = z
+  .string()
+  .min(8, { error: 'Некорректный идентификатор сообщения' })
+  .max(64, { error: 'Некорректный идентификатор сообщения' })
+  .regex(/^[A-Za-z0-9_-]+$/, { error: 'Некорректный идентификатор сообщения' });
+
+export const chatSendSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('text'),
+    clientMsgId: clientMsgIdSchema,
+    body: z
+      .string()
+      .trim()
+      .min(1, { error: 'Сообщение не может быть пустым' })
+      .max(1000, { error: 'Сообщение не должно превышать 1000 символов' }),
+  }),
+  z.object({
+    kind: z.literal('sticker'),
+    clientMsgId: clientMsgIdSchema,
+    stickerUrl: z
+      .string()
+      .min(1, { error: 'Укажите стикер' })
+      .max(256, { error: 'Некорректный путь к стикеру' })
+      .refine((v) => SAFE_LOCAL_STICKER_PATH.test(v) && !v.includes('..'), {
+        error: 'Разрешены только локальные стикеры приложения',
+      }),
+    body: z.string().trim().max(80).optional(),
+  }),
+]);
+
+export const chatHistorySchema = z.object({
+  beforeId: z.number().int().positive().optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+});
+
+export const chatTypingSchema = z.object({
+  typing: z.boolean(),
+});
+
+export const reactionSendSchema = z.object({
+  emoji: z.enum(REACTION_EMOJIS, { error: 'Неподдерживаемая реакция' }),
 });

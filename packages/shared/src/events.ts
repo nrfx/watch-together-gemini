@@ -1,5 +1,8 @@
 import type {
+  ChatMessage,
   Participant,
+  ReactionBurst,
+  ReactionEmoji,
   RoomSnapshot,
   RoomState,
   SyncCommand,
@@ -51,6 +54,67 @@ export type RoomStateEventPayload = {
   reason?: string;
 };
 
+export type ChatSendPayload =
+  | {
+      kind: 'text';
+      clientMsgId: string;
+      body: string;
+    }
+  | {
+      kind: 'sticker';
+      clientMsgId: string;
+      stickerUrl: string;
+      body?: string;
+    };
+
+export type ChatSendAck =
+  | {
+      ok: true;
+      status: 'delivered';
+      message: ChatMessage;
+    }
+  | {
+      ok: false;
+      code: 'VALIDATION_ERROR' | 'NOT_IN_ROOM' | 'RATE_LIMITED' | 'INVALID_STICKER';
+      message: string;
+    };
+
+export type ChatHistoryPayload = {
+  beforeId?: number;
+  limit?: number;
+};
+
+export type ChatHistoryAck =
+  | {
+      ok: true;
+      messages: ChatMessage[];
+      hasMore: boolean;
+    }
+  | {
+      ok: false;
+      code: 'VALIDATION_ERROR' | 'NOT_IN_ROOM';
+      message: string;
+    };
+
+export type ChatTypingPayload = {
+  typing: boolean;
+};
+
+export type ChatTypingEvent = {
+  clientId: string;
+  name: string;
+  avatar: string;
+  typing: boolean;
+};
+
+export type ReactionSendPayload = {
+  emoji: ReactionEmoji;
+};
+
+export type ReactionSendAck =
+  | { ok: true }
+  | { ok: false; code: 'VALIDATION_ERROR' | 'NOT_IN_ROOM' | 'RATE_LIMITED'; message: string };
+
 export type ClientToServerEvents = {
   'sync:ping': (
     payload: SyncPingPayload,
@@ -70,10 +134,26 @@ export type ClientToServerEvents = {
   'sync:continueWithoutWaiting': () => void;
   'sync:requestState': () => void;
   'participant:watching': (payload: { watching: boolean }) => void;
+  'chat:send': (
+    payload: ChatSendPayload,
+    ack?: (res: ChatSendAck) => void,
+  ) => void;
+  'chat:history': (
+    payload: ChatHistoryPayload,
+    ack: (res: ChatHistoryAck) => void,
+  ) => void;
+  'chat:typing': (payload: ChatTypingPayload) => void;
+  'reaction:send': (
+    payload: ReactionSendPayload,
+    ack?: (res: ReactionSendAck) => void,
+  ) => void;
 };
 
 export type ServerToClientEvents = {
   'room:state': (payload: RoomStateEventPayload) => void;
   'room:participants': (payload: { participants: Participant[] }) => void;
   'room:error': (payload: { code: string; message: string }) => void;
+  'chat:message': (payload: { message: ChatMessage }) => void;
+  'chat:typing': (payload: ChatTypingEvent) => void;
+  'reaction:burst': (payload: ReactionBurst) => void;
 };

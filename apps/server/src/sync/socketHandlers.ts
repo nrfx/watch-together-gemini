@@ -11,7 +11,11 @@ import {
   type ServerToClientEvents,
 } from '@watch-together/shared';
 import { verifyPassword } from '../security/password.js';
+import { SocketRateLimiter } from '../security/socketRateLimit.js';
 import type { RoomManager } from '../rooms/roomManager.js';
+import type { ChatRepository } from '../chat/chatRepository.js';
+import { registerChatHandlers } from '../chat/chatHandlers.js';
+import { formatSystemCommandMessage } from '../chat/systemMessages.js';
 
 type SocketData = {
   roomId?: string;
@@ -21,7 +25,14 @@ type SocketData = {
 export function registerSocketHandlers(
   io: Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>,
   manager: RoomManager,
+  chatRepo: ChatRepository,
 ): void {
+  const rateLimiter = new SocketRateLimiter();
+
+  manager.setOnParticipantsChanged((roomId, participants) => {
+    io.to(roomId).emit('room:participants', { participants });
+  });
+
   io.on(
     'connection',
     (
@@ -32,6 +43,8 @@ export function registerSocketHandlers(
         SocketData
       >,
     ) => {
+      const chatControl = registerChatHandlers(io, socket, manager, chatRepo, rateLimiter);
+
       socket.on('sync:ping', (payload, ack) => {
         const parsed = syncPingSchema.safeParse(payload);
         if (!parsed.success || typeof ack !== 'function') return;
@@ -80,6 +93,7 @@ export function registerSocketHandlers(
 
         // If this socket was previously in another room, clean it up cleanly.
         if (socket.data.roomId && socket.data.clientId && socket.data.roomId !== roomId) {
+          chatControl.clearTyping();
           const prevRoomId = socket.data.roomId;
           const prev = manager.leaveSocket(prevRoomId, socket.data.clientId, socket.id);
           await socket.leave(prevRoomId);
@@ -183,6 +197,31 @@ export function registerSocketHandlers(
           io.to(roomId).emit('room:participants', {
             participants: manager.getParticipants(roomId),
           });
+        }
+        if (
+          parsed.data.type === 'pause' ||
+          parsed.data.type === 'seek' ||
+          parsed.data.type === 'load'
+        ) {
+          const participant = manager.getParticipant(roomId, clientId);
+          const text = formatSystemCommandMessage(
+            participant?.name ?? 'Участник',
+            parsed.data,
+            result.state.anchorPositionSec,
+          );
+          if (text) {
+            const saved = chatRepo.insertMessage({
+              roomId,
+              clientMsgId: null,
+              senderId: null,
+              senderName: 'Система',
+              senderAvatar: '🎬',
+              kind: 'system',
+              body: text,
+              createdAtMs: nowMs,
+            });
+            io.to(roomId).emit('chat:message', { message: saved.message });
+          }
         }
         ack?.({
           ok: true,
@@ -318,6 +357,8 @@ export function registerSocketHandlers(
       });
 
       socket.on('disconnect', () => {
+        chatControl.clearTyping();
+        rateLimiter.clearPrefix(`${socket.id}:`);
         const roomId = socket.data.roomId;
         const clientId = socket.data.clientId;
         if (!roomId || !clientId) return;
