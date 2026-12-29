@@ -77,18 +77,18 @@
 <style>
   :global(emoji-picker.wt-emoji-picker) {
     width: 100%;
-    height: 300px;
-    --background: #24221f;
-    --border-color: #33302b;
+    height: 280px;
+    --background: #211e1b;
+    --border-color: #2e2a25;
     --border-size: 0px;
-    --button-active-background: #33302b;
-    --button-hover-background: #33302b;
-    --category-font-color: #a69f95;
+    --button-active-background: #2e2a25;
+    --button-hover-background: #2e2a25;
+    --category-font-color: #a39b90;
     --category-font-size: 0.75rem;
     --indicator-color: #e59a4a;
-    --input-border-color: #33302b;
-    --input-font-color: #f4efe8;
-    --input-placeholder-color: #a69f95;
+    --input-border-color: #2e2a25;
+    --input-font-color: #f5f0e8;
+    --input-placeholder-color: #a39b90;
     --input-border-radius: 0.5rem;
     --outline-color: #e59a4a;
     --num-columns: 7;

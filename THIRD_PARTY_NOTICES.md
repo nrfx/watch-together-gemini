@@ -13,3 +13,9 @@
 - **Packages:** `emoji-picker-element`, `emoji-picker-element-data`
 - **Source:** https://github.com/nolanlawson/emoji-picker-element
 - **License:** Apache-2.0 (`emoji-picker-element`), Unicode License / CLDR data (`emoji-picker-element-data`)
+
+## Golos Text
+
+- **Package:** `@fontsource-variable/golos-text`
+- **Source:** https://github.com/fontsource/font-files (Golos Text by Paratype)
+- **License:** SIL Open Font License 1.1 (OFL-1.1)

@@ -55,7 +55,7 @@
       onclick={() => {
         activeTab = 'builtin';
       }}
-      class="min-h-9 flex-1 rounded-lg px-2 text-xs font-medium transition-colors {activeTab === 'builtin'
+      class="min-h-11 flex-1 rounded-lg px-2 text-[13px] font-medium transition-colors duration-150 {activeTab === 'builtin'
         ? 'bg-accent text-bg'
         : 'bg-surface text-muted hover:text-ink'}"
     >
@@ -70,7 +70,7 @@
         activeTab = 'custom';
         onRefreshCustom?.();
       }}
-      class="min-h-9 flex-1 rounded-lg px-2 text-xs font-medium transition-colors {activeTab === 'custom'
+      class="min-h-11 flex-1 rounded-lg px-2 text-[13px] font-medium transition-colors duration-150 {activeTab === 'custom'
         ? 'bg-accent text-bg'
         : 'bg-surface text-muted hover:text-ink'}"
     >
@@ -79,7 +79,7 @@
   </div>
 
   {#if activeTab === 'builtin'}
-    <div class="grid max-h-56 grid-cols-4 gap-1.5 overflow-y-auto pr-1">
+    <div class="cinema-scroll grid max-h-52 grid-cols-4 gap-1.5 overflow-y-auto pr-1">
       {#each BUILTIN_STICKERS as sticker (sticker.id)}
         <button
           type="button"

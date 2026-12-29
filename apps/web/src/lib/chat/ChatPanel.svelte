@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { PanelRightClose, RotateCcw, Send, Smile, Sticker } from '@lucide/svelte';
+  import { PanelRightClose, RotateCcw, Send, Smile, Sticker, X } from '@lucide/svelte';
   import {
     REACTION_EMOJIS,
     type CustomSticker,
@@ -19,6 +19,8 @@
     customStickers: CustomSticker[];
     uploadingSticker?: boolean;
     stickerUploadError?: string;
+    variant?: 'sidebar' | 'portrait' | 'overlay';
+    inFullscreen?: boolean;
     onSendText: (text: string) => boolean;
     onSendSticker: (url: string, label: string) => boolean;
     onRetryMessage: (clientMsgId: string) => void;
@@ -28,6 +30,7 @@
     onUploadSticker: (file: File) => void;
     onRefreshCustomStickers?: () => void;
     onCollapseDesktop?: () => void;
+    onCloseOverlay?: () => void;
   };
 
   let {
@@ -39,6 +42,8 @@
     customStickers,
     uploadingSticker = false,
     stickerUploadError = '',
+    variant = 'sidebar',
+    inFullscreen = false,
     onSendText,
     onSendSticker,
     onRetryMessage,
@@ -48,6 +53,7 @@
     onUploadSticker,
     onRefreshCustomStickers,
     onCollapseDesktop,
+    onCloseOverlay,
   }: Props = $props();
 
   let draft = $state('');
@@ -55,6 +61,19 @@
   let listEl = $state<HTMLDivElement | null>(null);
   let inputEl = $state<HTMLInputElement | null>(null);
   let lastCount = 0;
+
+  let shellClass = $derived.by(() => {
+    if (variant === 'overlay') {
+      return 'safe-top safe-bottom safe-right flex h-full min-h-0 flex-col overflow-hidden border-l border-border/80 bg-surface/78 backdrop-blur-md';
+    }
+    if (variant === 'portrait') {
+      return 'safe-bottom flex h-full min-h-0 flex-1 flex-col overflow-hidden border-t border-border bg-surface';
+    }
+    if (inFullscreen) {
+      return 'safe-bottom flex h-full min-h-0 flex-col overflow-hidden border-l border-border bg-surface';
+    }
+    return 'flex h-[460px] flex-col overflow-hidden rounded-2xl border border-border bg-surface lg:h-[calc(100dvh-9.5rem)] lg:min-h-[460px] lg:max-h-[760px]';
+  });
 
   function formatClockTime(tsMs: number): string {
     const d = new Date(tsMs);
@@ -123,20 +142,26 @@
   }
 </script>
 
-<aside
-  data-testid="chat-panel"
-  aria-label="Чат комнаты"
-  class="flex h-[460px] flex-col overflow-hidden rounded-2xl border border-border bg-surface lg:h-[calc(100dvh-10.5rem)] lg:min-h-[460px] lg:max-h-[720px]"
->
-  <div class="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
-    <h2 class="text-sm font-medium text-ink">Чат</h2>
-    {#if onCollapseDesktop}
+<aside data-testid="chat-panel" aria-label="Чат комнаты" class={shellClass}>
+  <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3.5 py-1.5">
+    <h2 class="text-[15px] font-medium text-ink">Чат</h2>
+    {#if variant === 'overlay' && onCloseOverlay}
+      <button
+        type="button"
+        onclick={onCloseOverlay}
+        aria-label="Закрыть чат"
+        data-testid="landscape-chat-close-btn"
+        class="flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-border bg-surface-2/80 text-ink transition-colors duration-150 hover:border-accent"
+      >
+        <X size={18} />
+      </button>
+    {:else if onCollapseDesktop}
       <button
         type="button"
         onclick={onCollapseDesktop}
         aria-label="Скрыть чат"
         data-testid="chat-collapse-btn"
-        class="hidden min-h-9 min-w-9 items-center justify-center rounded-lg border border-border bg-surface-2 text-muted transition-colors hover:border-accent hover:text-ink lg:flex"
+        class="hidden min-h-11 min-w-11 items-center justify-center rounded-xl border border-border bg-surface-2 text-muted transition-colors duration-150 hover:border-accent hover:text-ink lg:flex"
       >
         <PanelRightClose size={16} />
       </button>
@@ -146,7 +171,7 @@
   <div
     bind:this={listEl}
     data-testid="chat-messages"
-    class="flex flex-1 flex-col gap-2 overflow-y-auto px-3 py-3"
+    class="cinema-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2.5"
   >
     {#if hasMore}
       <button
@@ -154,14 +179,14 @@
         disabled={loadingHistory}
         onclick={onLoadOlder}
         data-testid="chat-load-more-btn"
-        class="mx-auto mb-1 min-h-9 rounded-lg border border-border bg-surface-2 px-3 text-xs text-muted transition-colors hover:border-accent hover:text-ink disabled:opacity-50"
+        class="mx-auto mb-1 min-h-11 rounded-xl border border-border bg-surface-2 px-3.5 text-[13px] text-muted transition-colors duration-150 hover:border-accent hover:text-ink disabled:opacity-50"
       >
         {loadingHistory ? 'Загружаем…' : 'Загрузить ранние сообщения'}
       </button>
     {/if}
 
     {#if messages.length === 0 && !loadingHistory}
-      <p class="my-auto px-4 text-center text-xs leading-relaxed text-muted">
+      <p class="my-auto px-4 text-center text-[13px] leading-relaxed text-muted">
         Здесь пока тихо. Напишите сообщение, отправьте стикер или нажмите реакцию ниже.
       </p>
     {/if}
@@ -170,10 +195,10 @@
       {#if msg.kind === 'system'}
         <div
           data-testid="chat-system-msg"
-          class="my-0.5 rounded-lg bg-surface-2/60 px-2.5 py-1.5 text-center text-[11px] leading-snug text-muted"
+          class="my-0.5 rounded-lg bg-surface-2/60 px-2.5 py-1.5 text-center text-xs leading-snug text-muted"
         >
           <span>{msg.body}</span>
-          <span class="ml-1.5 tabular-nums opacity-70">{formatClockTime(msg.createdAtMs)}</span>
+          <span class="ml-1.5 tabular-nums opacity-75">{formatClockTime(msg.createdAtMs)}</span>
         </div>
       {:else}
         <div
@@ -182,7 +207,7 @@
           class="flex max-w-[90%] flex-col gap-1 {msg.senderId === selfId ? 'self-end items-end' : 'self-start items-start'}"
         >
           {#if msg.senderId !== selfId}
-            <div class="flex items-center gap-1 px-1 text-[11px] text-muted">
+            <div class="flex items-center gap-1 px-1 text-xs text-muted">
               <span>{msg.senderAvatar}</span>
               <span>{msg.senderName}</span>
             </div>
@@ -200,15 +225,15 @@
             </div>
           {:else}
             <div
-              class="rounded-2xl px-3 py-2 text-sm leading-snug break-words whitespace-pre-wrap {msg.senderId === selfId
-                ? 'bg-accent/20 text-ink border border-accent/40'
-                : 'bg-surface-2 text-ink border border-border/70'}"
+              class="rounded-2xl px-3 py-2 text-[14px] leading-snug break-words whitespace-pre-wrap {msg.senderId === selfId
+                ? 'border border-accent/40 bg-accent/18 text-ink'
+                : 'border border-border/70 bg-surface-2 text-ink'}"
             >
               {msg.body}
             </div>
           {/if}
 
-          <div class="flex items-center gap-1.5 px-1 text-[10px] text-muted tabular-nums">
+          <div class="flex items-center gap-1.5 px-1 text-[11px] text-muted tabular-nums">
             <span>{formatClockTime(msg.createdAtMs)}</span>
             {#if msg.senderId === selfId}
               <span
@@ -226,30 +251,30 @@
                   onclick={() => msg.clientMsgId && onRetryMessage(msg.clientMsgId)}
                   aria-label="Повторить отправку"
                   data-testid="chat-retry-btn"
-                  class="inline-flex items-center gap-0.5 text-accent hover:underline"
+                  class="inline-flex min-h-11 items-center gap-1 px-1.5 text-xs text-accent hover:underline"
                 >
-                  <RotateCcw size={10} />
+                  <RotateCcw size={12} />
                   Повторить
                 </button>
               {/if}
             {/if}
           </div>
           {#if msg.senderId === selfId && msg.status === 'failed' && msg.errorText}
-            <p class="px-1 text-[10px] text-danger">{msg.errorText}</p>
+            <p class="px-1 text-xs text-danger">{msg.errorText}</p>
           {/if}
         </div>
       {/if}
     {/each}
   </div>
 
-  <div class="min-h-5 px-3.5 text-[11px] text-accent" aria-live="polite">
-    {#if typingUsers.length > 0}
+  {#if typingUsers.length > 0}
+    <div class="shrink-0 px-3.5 py-0.5 text-xs text-accent" aria-live="polite">
       <span data-testid="chat-typing">{formatTypingLabel(typingUsers)}</span>
-    {/if}
-  </div>
+    </div>
+  {/if}
 
   {#if activePopover !== 'none'}
-    <div class="border-t border-border bg-surface p-2">
+    <div class="max-h-[55%] shrink-0 overflow-y-auto border-t border-border bg-surface p-2">
       {#if activePopover === 'emoji'}
         <EmojiPicker onSelect={handleSelectEmoji} />
       {:else}
@@ -265,14 +290,14 @@
     </div>
   {/if}
 
-  <div class="flex items-center justify-between gap-1 border-t border-border px-2.5 py-1.5">
+  <div class="flex shrink-0 items-center justify-between gap-1 border-t border-border px-2 py-1">
     {#each REACTION_EMOJIS as emoji (emoji)}
       <button
         type="button"
         onclick={() => onSendReaction(emoji)}
         aria-label={`Отправить реакцию ${emoji}`}
         data-testid={`reaction-btn-${emoji}`}
-        class="flex min-h-9 flex-1 items-center justify-center rounded-lg bg-surface-2/70 text-lg transition-transform hover:scale-105 hover:bg-surface-2 active:scale-95"
+        class="flex min-h-11 flex-1 items-center justify-center rounded-lg bg-surface-2/70 text-lg transition-transform duration-150 hover:scale-105 hover:bg-surface-2 active:scale-95"
       >
         {emoji}
       </button>
@@ -281,7 +306,7 @@
 
   <form
     onsubmit={handleSubmit}
-    class="flex items-center gap-1.5 border-t border-border p-2"
+    class="flex shrink-0 items-center gap-1.5 border-t border-border p-2"
   >
     <button
       type="button"
@@ -291,7 +316,7 @@
       aria-label="Выбрать эмодзи"
       aria-pressed={activePopover === 'emoji'}
       data-testid="emoji-picker-btn"
-      class="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border transition-colors {activePopover === 'emoji'
+      class="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border transition-colors duration-150 {activePopover === 'emoji'
         ? 'border-accent bg-accent/15 text-accent'
         : 'border-border bg-surface-2 text-muted hover:border-accent hover:text-ink'}"
     >
@@ -305,7 +330,7 @@
       aria-label="Открыть стикеры"
       aria-pressed={activePopover === 'sticker'}
       data-testid="sticker-picker-btn"
-      class="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border transition-colors {activePopover === 'sticker'
+      class="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border transition-colors duration-150 {activePopover === 'sticker'
         ? 'border-accent bg-accent/15 text-accent'
         : 'border-border bg-surface-2 text-muted hover:border-accent hover:text-ink'}"
     >
@@ -319,14 +344,14 @@
       maxlength="1000"
       placeholder="Сообщение…"
       data-testid="chat-input"
-      class="min-h-11 min-w-0 flex-1 rounded-xl border border-border bg-bg px-3 text-sm text-ink outline-none focus:border-accent"
+      class="min-h-11 min-w-0 flex-1 rounded-xl border border-border bg-bg px-3 text-base text-ink transition-colors duration-150 outline-none focus:border-accent sm:text-[14px]"
     />
     <button
       type="submit"
       disabled={!draft.trim()}
       aria-label="Отправить сообщение"
       data-testid="chat-send-btn"
-      class="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl bg-accent text-bg transition-colors hover:bg-accent-hover disabled:opacity-40"
+      class="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl bg-accent text-bg transition-colors duration-150 hover:bg-accent-hover disabled:opacity-40"
     >
       <Send size={18} />
     </button>

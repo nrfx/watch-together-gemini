@@ -41,6 +41,7 @@ export async function buildApp(config: ServerConfig) {
   await fastify.register(rateLimit, {
     max: 120,
     timeWindow: '1 minute',
+    allowList: (req) => !req.url.startsWith('/api/'),
   });
 
   await fastify.register(multipart, {
