@@ -9,10 +9,12 @@ const children = [
   spawn('pnpm', ['--filter', '@watch-together/server', 'dev'], {
     stdio: 'inherit',
     env: process.env,
+    shell: true,
   }),
   spawn('pnpm', ['--filter', '@watch-together/web', 'dev'], {
     stdio: 'inherit',
     env: process.env,
+    shell: true,
   }),
 ];
 
